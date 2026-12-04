@@ -40,11 +40,21 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
+// Helper: Validate that a URL uses http: or https:
+function isSafeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 // Context Menu Click Handling (Strictly for links)
 // IMPORTANT: chrome.sidePanel.open MUST be called synchronously with NO preceding await
 // to preserve Chrome's transient user activation gesture!
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (!info.linkUrl || !tab || !tab.id) return;
+  if (!isSafeHttpUrl(info.linkUrl) || !tab || !tab.id) return;
 
   const targetUrl = info.linkUrl;
 
@@ -62,15 +72,17 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     // Async state update in background
     (async () => {
       try {
+        const timestamp = Date.now();
         await chrome.storage.session.set({
           currentPreviewUrl: targetUrl,
-          currentPreviewTimestamp: Date.now()
+          currentPreviewTimestamp: timestamp
         });
         await saveToHistory(targetUrl, tab.title || "Page");
 
         chrome.runtime.sendMessage({
           action: "SIDEPANEL_LOAD_URL",
-          url: targetUrl
+          url: targetUrl,
+          timestamp
         }).catch(() => {});
       } catch (err) {
         console.error("Failed to update preview state:", err);
@@ -119,7 +131,14 @@ async function openModalInTab(tabId, url) {
 
 // Runtime Message Listener
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.action) return false;
+
   if (message.action === "SWITCH_TO_SIDEPANEL") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     // 1. MUST call sidePanel.open IMMEDIATELY and synchronously on sender.tab.id
     // NO await before this call to preserve user gesture from the modal button click!
     if (chrome.sidePanel?.open && sender.tab?.id) {
@@ -134,15 +153,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // 2. Perform async storage and state updates in background
     (async () => {
       try {
+        const timestamp = Date.now();
         await chrome.storage.session.set({
           currentPreviewUrl: message.url,
-          currentPreviewTimestamp: Date.now()
+          currentPreviewTimestamp: timestamp
         });
         await saveToHistory(message.url, sender.tab?.title || "Page");
 
         chrome.runtime.sendMessage({
           action: "SIDEPANEL_LOAD_URL",
-          url: message.url
+          url: message.url,
+          timestamp
         }).catch(() => {});
       } catch (err) {
         console.error("Failed to update state on SWITCH_TO_SIDEPANEL:", err);
@@ -150,37 +171,63 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
 
     sendResponse({ success: true });
-    return true;
+    return false;
   }
 
   if (message.action === "SWITCH_TO_MODAL") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     (async () => {
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (activeTab && activeTab.id) {
-        await openModalInTab(activeTab.id, message.url);
-        sendResponse({ success: true });
+      try {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (activeTab && activeTab.id) {
+          await openModalInTab(activeTab.id, message.url);
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false });
+        }
+      } catch (err) {
+        console.error("SWITCH_TO_MODAL error:", err);
+        sendResponse({ success: false });
       }
     })();
     return true;
   }
 
   if (message.action === "OPEN_IN_NEW_TAB") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     (async () => {
-      await chrome.tabs.create({ url: message.url, active: true });
-      sendResponse({ success: true });
+      try {
+        await chrome.tabs.create({ url: message.url, active: true });
+        sendResponse({ success: true });
+      } catch (err) {
+        console.error("OPEN_IN_NEW_TAB error:", err);
+        sendResponse({ success: false });
+      }
     })();
     return true;
   }
 
   if (message.action === "GET_PREVIEW_URL") {
     (async () => {
-      const data = await chrome.storage.session.get("currentPreviewUrl");
-      sendResponse({ url: data.currentPreviewUrl || "" });
+      try {
+        const data = await chrome.storage.session.get("currentPreviewUrl");
+        sendResponse({ url: data.currentPreviewUrl || "" });
+      } catch (err) {
+        sendResponse({ url: "" });
+      }
     })();
     return true;
   }
 
-  return true;
+  return false;
 });
 
 // Helper: Save link to history

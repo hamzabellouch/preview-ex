@@ -4,6 +4,8 @@
   if (window.__LINK_PREVIEW_INITIALIZED__) return;
   window.__LINK_PREVIEW_INITIALIZED__ = true;
 
+  const api = typeof browser !== "undefined" ? browser : chrome;
+
   let hostElement = null;
   let shadowRoot = null;
   let currentUrl = "";
@@ -12,13 +14,22 @@
   let isFullscreen = false;
   let isSettingsOpen = false;
 
+  function isSafeHttpUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
   // Listen for messages from background service worker
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === "SHOW_LINK_PREVIEW_MODAL") {
+  api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message && message.action === "SHOW_LINK_PREVIEW_MODAL") {
       openPreviewModal(message.url);
       sendResponse({ success: true });
     }
-    return true;
+    return false;
   });
 
   // Fast Keyboard + Click Shortcuts:
@@ -28,9 +39,17 @@
     let isPKeyDown = false;
     let isSKeyDown = false;
 
+    const resetKeys = () => {
+      isPKeyDown = false;
+      isSKeyDown = false;
+    };
+
     window.addEventListener("keydown", (e) => {
       // Do not intercept if user is typing in form fields or using modifier combos (Ctrl/Meta/Alt)
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        resetKeys();
+        return;
+      }
       if (e.target && e.target.closest && e.target.closest("input, textarea, [contenteditable='true']")) return;
 
       if (e.key === "p" || e.key === "P") {
@@ -50,9 +69,9 @@
       }
     }, { capture: true });
 
-    window.addEventListener("blur", () => {
-      isPKeyDown = false;
-      isSKeyDown = false;
+    window.addEventListener("blur", resetKeys);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) resetKeys();
     });
 
     // Handle Left-Click on Links:
@@ -61,7 +80,7 @@
     document.addEventListener("click", (e) => {
       if (isPKeyDown) {
         const link = e.target.closest && e.target.closest("a[href]");
-        if (link && link.href && !link.href.startsWith("javascript:")) {
+        if (link && isSafeHttpUrl(link.href)) {
           e.preventDefault();
           e.stopPropagation();
           openPreviewModal(link.href);
@@ -69,10 +88,10 @@
         }
       } else if (isSKeyDown) {
         const link = e.target.closest && e.target.closest("a[href]");
-        if (link && link.href && !link.href.startsWith("javascript:")) {
+        if (link && isSafeHttpUrl(link.href)) {
           e.preventDefault();
           e.stopPropagation();
-          chrome.runtime.sendMessage({
+          api.runtime.sendMessage({
             action: "SWITCH_TO_SIDEPANEL",
             url: link.href
           });
@@ -86,10 +105,10 @@
     document.addEventListener("contextmenu", (e) => {
       if (isSKeyDown) {
         const link = e.target.closest && e.target.closest("a[href]");
-        if (link && link.href && !link.href.startsWith("javascript:")) {
+        if (link && isSafeHttpUrl(link.href)) {
           e.preventDefault();
           e.stopPropagation();
-          chrome.runtime.sendMessage({
+          api.runtime.sendMessage({
             action: "SWITCH_TO_SIDEPANEL",
             url: link.href
           });
@@ -111,7 +130,7 @@
     // 1. Direct stylesheet link from extension resources
     const styleLink = document.createElement("link");
     styleLink.rel = "stylesheet";
-    styleLink.href = chrome.runtime.getURL("content/content.css");
+    styleLink.href = api.runtime.getURL("content/content.css");
     shadowRoot.appendChild(styleLink);
 
     // 2. Critical inline fallback styles to ensure 0ms instantaneous rendering
@@ -147,6 +166,10 @@
         opacity: 0;
         pointer-events: none;
         transition: opacity 0.2s ease;
+      }
+      .lp-backdrop.lp-no-blur {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
       }
       .lp-backdrop.lp-active {
         opacity: 1 !important;
@@ -371,7 +394,7 @@
 
     // Open in New Tab
     actNewTab.addEventListener("click", () => {
-      chrome.runtime.sendMessage({
+      api.runtime.sendMessage({
         action: "OPEN_IN_NEW_TAB",
         url: currentUrl
       });
@@ -380,9 +403,20 @@
 
     // Bookmark / Star
     actStar.addEventListener("click", async () => {
-      actStar.classList.toggle("lp-starred");
-      const isStarred = actStar.classList.contains("lp-starred");
-      showToast(isStarred ? "Added to favorites ⭐" : "Removed from favorites");
+      if (!currentUrl) return;
+      try {
+        const stored = await api.storage.local.get("favorites");
+        const favorites = Array.isArray(stored.favorites) ? stored.favorites : [];
+        const exists = favorites.includes(currentUrl);
+        const updated = exists
+          ? favorites.filter((item) => item !== currentUrl)
+          : [currentUrl, ...favorites];
+        await api.storage.local.set({ favorites: updated });
+        actStar.classList.toggle("lp-starred", !exists);
+        showToast(!exists ? "Added to favorites ⭐" : "Removed from favorites");
+      } catch (e) {
+        console.error("Failed to update favorites:", e);
+      }
     });
 
     // Fullscreen Toggle
@@ -398,7 +432,7 @@
 
     // Switch to Slide Bar
     actSidepanel.addEventListener("click", () => {
-      chrome.runtime.sendMessage({
+      api.runtime.sendMessage({
         action: "SWITCH_TO_SIDEPANEL",
         url: currentUrl
       });
@@ -447,10 +481,10 @@
       const selectedTheme = themeSelect ? themeSelect.value : "default";
 
       try {
-        const stored = await chrome.storage.local.get("settings");
+        const stored = await api.storage.local.get("settings");
         const currentSettings = stored.settings || {};
         currentSettings.theme = selectedTheme;
-        await chrome.storage.local.set({ settings: currentSettings });
+        await api.storage.local.set({ settings: currentSettings });
       } catch (e) {
         console.error("Failed to save settings:", e);
       }
@@ -504,6 +538,7 @@
 
   // Open the Preview Modal with URL
   async function openPreviewModal(url) {
+    if (!isSafeHttpUrl(url)) return;
     initUI();
     resetWindowPosition();
     currentUrl = url;
@@ -516,22 +551,32 @@
     const loader = shadowRoot.getElementById("lp-loader");
     const readerView = shadowRoot.getElementById("lp-reader-view");
     const btnReader = shadowRoot.getElementById("lp-btn-reader");
+    const actStar = shadowRoot.getElementById("lp-act-star");
 
     // Zoom always defaults to 100%
     currentZoom = 100;
     applyZoom();
 
-    // Load and apply theme preferences
+    // Load and apply theme, blur, and favorite preferences
     try {
-      const stored = await chrome.storage.local.get("settings");
+      const stored = await api.storage.local.get(["settings", "favorites"]);
       const savedTheme = stored.settings?.theme || "default";
+      const blurEnabled = stored.settings?.enableBlurBackdrop !== false;
       applyTheme(savedTheme);
+      applyBackdropBlur(blurEnabled);
+
       const themeSelect = shadowRoot.getElementById("lp-pref-theme");
       if (themeSelect) {
         themeSelect.value = savedTheme;
       }
+
+      if (actStar) {
+        const favorites = Array.isArray(stored.favorites) ? stored.favorites : [];
+        actStar.classList.toggle("lp-starred", favorites.includes(url));
+      }
     } catch (e) {
       applyTheme("default");
+      applyBackdropBlur(true);
     }
 
     // Display URL cleanly
@@ -611,13 +656,22 @@
         const u = new URL(currentUrl);
         readerTitle.textContent = `Reading: ${u.hostname}`;
         readerMeta.textContent = `Source: ${currentUrl} • Estimated Read Time: ~2 min`;
-        readerContent.innerHTML = `
-          <p>You are currently viewing Reader Mode for:</p>
-          <blockquote style="border-left: 3px solid #3b82f6; padding-left: 12px; color: #4b5563; margin: 16px 0;">
-            ${currentUrl}
-          </blockquote>
-          <p>This mode provides a clean, distraction-free reading experience. Click the Reader Mode button on the left dock again to return to the live page view.</p>
-        `;
+        readerContent.textContent = "";
+
+        const intro = document.createElement("p");
+        intro.textContent = "You are currently viewing Reader Mode for:";
+
+        const quote = document.createElement("blockquote");
+        quote.style.borderLeft = "3px solid #3b82f6";
+        quote.style.paddingLeft = "12px";
+        quote.style.color = "#4b5563";
+        quote.style.margin = "16px 0";
+        quote.textContent = currentUrl;
+
+        const outro = document.createElement("p");
+        outro.textContent = "This mode provides a clean, distraction-free reading experience. Click the Reader Mode button on the left dock again to return to the live page view.";
+
+        readerContent.append(intro, quote, outro);
       } catch (e) {
         readerContent.textContent = "Reader mode is not available for this URL.";
       }
@@ -647,12 +701,20 @@
     }
   }
 
+  // Apply backdrop blur setting
+  function applyBackdropBlur(enabled) {
+    if (!shadowRoot) return;
+    const backdrop = shadowRoot.getElementById("lp-backdrop");
+    if (!backdrop) return;
+    backdrop.classList.toggle("lp-no-blur", enabled === false);
+  }
+
   // Listen for system theme changes when theme is 'default'
   if (window.matchMedia) {
     try {
       window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", async () => {
         try {
-          const stored = await chrome.storage.local.get("settings");
+          const stored = await api.storage.local.get("settings");
           const theme = stored.settings?.theme || "default";
           if (theme === "default") {
             applyTheme("default");
@@ -660,6 +722,17 @@
         } catch (_) {}
       });
     } catch (_) {}
+  }
+
+  // Sync theme & blur settings if changed in Options while modal is open
+  if (api.storage && api.storage.onChanged) {
+    api.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.settings?.newValue) {
+        const newSettings = changes.settings.newValue;
+        applyTheme(newSettings.theme || "default");
+        applyBackdropBlur(newSettings.enableBlurBackdrop !== false);
+      }
+    });
   }
 
   // Show Toast
@@ -690,6 +763,11 @@
     let startX = 0, startY = 0;
     let initialLeft = 0, initialTop = 0;
 
+    function setIframePointerEvents(value) {
+      const iframe = shadowRoot && shadowRoot.getElementById("lp-iframe");
+      if (iframe) iframe.style.pointerEvents = value;
+    }
+
     handle.addEventListener("mousedown", (e) => {
       if (isFullscreen) return;
       if (e.target.closest(".lp-action-btn") || e.target.closest(".lp-address-bar")) return;
@@ -707,8 +785,10 @@
       windowEl.style.top = `${initialTop}px`;
       windowEl.style.margin = "0";
 
+      setIframePointerEvents("none");
       document.addEventListener("mousemove", onMouseMove);
       document.addEventListener("mouseup", onMouseUp);
+      window.addEventListener("blur", onMouseUp);
     });
 
     function onMouseMove(e) {
@@ -716,14 +796,25 @@
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
 
-      windowEl.style.left = `${initialLeft + dx}px`;
-      windowEl.style.top = `${initialTop + dy}px`;
+      const rect = windowEl.getBoundingClientRect();
+      const maxLeft = Math.max(0, window.innerWidth - 100);
+      const maxTop = Math.max(0, window.innerHeight - 60);
+      const minLeft = -(rect.width - 100);
+
+      const clampedLeft = Math.min(maxLeft, Math.max(minLeft, initialLeft + dx));
+      const clampedTop = Math.min(maxTop, Math.max(0, initialTop + dy));
+
+      windowEl.style.left = `${clampedLeft}px`;
+      windowEl.style.top = `${clampedTop}px`;
     }
 
     function onMouseUp() {
+      if (!isDragging) return;
       isDragging = false;
+      setIframePointerEvents("");
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onMouseUp);
     }
   }
 
@@ -732,6 +823,11 @@
     let isResizing = false;
     let startX = 0, startY = 0;
     let startW = 0, startH = 0;
+
+    function setIframePointerEvents(value) {
+      const iframe = shadowRoot && shadowRoot.getElementById("lp-iframe");
+      if (iframe) iframe.style.pointerEvents = value;
+    }
 
     grip.addEventListener("mousedown", (e) => {
       if (isFullscreen) return;
@@ -744,8 +840,10 @@
       startW = rect.width;
       startH = rect.height;
 
+      setIframePointerEvents("none");
       document.addEventListener("mousemove", onMouseMove);
       document.addEventListener("mouseup", onMouseUp);
+      window.addEventListener("blur", onMouseUp);
     });
 
     function onMouseMove(e) {
@@ -760,9 +858,12 @@
     }
 
     function onMouseUp() {
+      if (!isResizing) return;
       isResizing = false;
+      setIframePointerEvents("");
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onMouseUp);
     }
   }
 

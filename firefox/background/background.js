@@ -60,9 +60,19 @@ if (api.action && api.action.onClicked) {
   });
 }
 
+// Helper: Validate that a URL uses http: or https:
+function isSafeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 // Context Menu Click Handling (Strictly for links)
 api.contextMenus.onClicked.addListener((info, tab) => {
-  if (!info.linkUrl || !tab || !tab.id) return;
+  if (!isSafeHttpUrl(info.linkUrl) || !tab || !tab.id) return;
 
   const targetUrl = info.linkUrl;
 
@@ -78,15 +88,17 @@ api.contextMenus.onClicked.addListener((info, tab) => {
     (async () => {
       try {
         const store = getSessionStore();
+        const timestamp = Date.now();
         await store.set({
           currentPreviewUrl: targetUrl,
-          currentPreviewTimestamp: Date.now()
+          currentPreviewTimestamp: timestamp
         });
         await saveToHistory(targetUrl, tab.title || "Page");
 
         api.runtime.sendMessage({
           action: "SIDEPANEL_LOAD_URL",
-          url: targetUrl
+          url: targetUrl,
+          timestamp
         }).catch(() => {});
       } catch (err) {
         console.error("Failed to update preview state:", err);
@@ -137,7 +149,14 @@ async function openModalInTab(tabId, url) {
 
 // Runtime Message Listener
 api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.action) return false;
+
   if (message.action === "SWITCH_TO_SIDEPANEL") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     // Attempt to open sidebar if possible
     if (api.sidebarAction && api.sidebarAction.open) {
       api.sidebarAction.open().catch((err) => {
@@ -149,15 +168,17 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         const store = getSessionStore();
+        const timestamp = Date.now();
         await store.set({
           currentPreviewUrl: message.url,
-          currentPreviewTimestamp: Date.now()
+          currentPreviewTimestamp: timestamp
         });
         await saveToHistory(message.url, sender.tab?.title || "Page");
 
         api.runtime.sendMessage({
           action: "SIDEPANEL_LOAD_URL",
-          url: message.url
+          url: message.url,
+          timestamp
         }).catch(() => {});
       } catch (err) {
         console.error("Failed to update state on SWITCH_TO_SIDEPANEL:", err);
@@ -165,39 +186,65 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
 
     sendResponse({ success: true });
-    return true;
+    return false;
   }
 
   if (message.action === "SWITCH_TO_MODAL") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     (async () => {
-      const tabs = await api.tabs.query({ active: true, currentWindow: true });
-      const activeTab = tabs && tabs[0];
-      if (activeTab && activeTab.id) {
-        await openModalInTab(activeTab.id, message.url);
-        sendResponse({ success: true });
+      try {
+        const tabs = await api.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs && tabs[0];
+        if (activeTab && activeTab.id) {
+          await openModalInTab(activeTab.id, message.url);
+          sendResponse({ success: true });
+        } else {
+          sendResponse({ success: false });
+        }
+      } catch (err) {
+        console.error("SWITCH_TO_MODAL error:", err);
+        sendResponse({ success: false });
       }
     })();
     return true;
   }
 
   if (message.action === "OPEN_IN_NEW_TAB") {
+    if (!isSafeHttpUrl(message.url)) {
+      sendResponse({ success: false, error: "Unsupported URL" });
+      return false;
+    }
+
     (async () => {
-      await api.tabs.create({ url: message.url, active: true });
-      sendResponse({ success: true });
+      try {
+        await api.tabs.create({ url: message.url, active: true });
+        sendResponse({ success: true });
+      } catch (err) {
+        console.error("OPEN_IN_NEW_TAB error:", err);
+        sendResponse({ success: false });
+      }
     })();
     return true;
   }
 
   if (message.action === "GET_PREVIEW_URL") {
     (async () => {
-      const store = getSessionStore();
-      const data = await store.get("currentPreviewUrl");
-      sendResponse({ url: data.currentPreviewUrl || "" });
+      try {
+        const store = getSessionStore();
+        const data = await store.get("currentPreviewUrl");
+        sendResponse({ url: data.currentPreviewUrl || "" });
+      } catch (err) {
+        sendResponse({ url: "" });
+      }
     })();
     return true;
   }
 
-  return true;
+  return false;
 });
 
 // Helper: Save link to history

@@ -6,8 +6,8 @@ The following versions of **Preview** are currently supported with security and 
 
 | Version | Supported |
 | -------- | --------- |
-| 1.0.x (latest release) | ✅ |
-| < 1.0.0 | ❌ |
+| 1.5.x (latest release) | ✅ |
+| < 1.5.0 | ❌ |
 
 ---
 
@@ -34,7 +34,7 @@ When submitting a report, please include:
 
 - Browser name and version (e.g., Chrome 130, Firefox 132, Edge 130)
 - Operating system and version (e.g., Windows 11, macOS Sequoia, Ubuntu 24.04)
-- **Preview** version (e.g., v1.0.0)
+- **Preview** version (e.g., v1.5.0)
 - Steps to reproduce the issue
 - Target webpage URL where the issue occurred (if applicable)
 - Screenshots, logs, or console error messages (if available)
