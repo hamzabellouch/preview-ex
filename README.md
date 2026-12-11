@@ -2,7 +2,7 @@
 
 A modern, lightweight, and versatile browser extension that allows you to easily preview any hyperlink before navigating to it—featuring instant floating modal previews (Popup), native edge-to-edge sidebar integration (Slide Bar), quick keyboard + click shortcuts (Hold `P` to Popup, Hold `S` to Slide Bar), dual-action context menus, reader mode, incremental zoom controls, address bar details, and iframe restriction bypass via `declarativeNetRequest`.
 
-<img width="2752" height="1536" alt="preview" src="https://github.com/user-attachments/assets/ba6ab128-0c13-4071-a967-5ddcb9f8fa1f" />
+<img width="6000" height="3375" alt="preview" src="https://github.com/user-attachments/assets/6071e49b-8c89-409b-bd51-9ed95a8fbd14" />
 
 Compatible with all major browsers: **Chrome, Brave, Edge, Opera, Vivaldi (Chromium-based)** and **Mozilla Firefox**.
 
